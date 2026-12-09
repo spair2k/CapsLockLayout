@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo init *)",
+      "Bash(cargo build *)",
+      "Bash(D:\\Docs\\Projects\\Rust\\CapsLockLayout\\target\\release\\CapsLockLayout.exe)",
+      "Bash(mkdir *)",
+      "Bash(del *)",
+      "Bash(rmdir *)",
+      "Bash(3 *)",
+      "Bash(type *)",
+      "Bash(no *)",
+      "Bash(5 *)",
+      "Bash(cargo check)",
+      "Bash(cargo doc *)",
+      "Bash(dir *)",
+      "Read(//C:/Users/spair/.cargo/registry/src/**)",
+      "Bash(git add *)"
+    ]
+  },
+  "$version": 4
+}

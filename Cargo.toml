@@ -1,0 +1,20 @@
+[package]
+name = "CapsLockLayout"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Switch keyboard layout on Caps Lock press"
+
+[[bin]]
+name = "CapsLockLayout"
+path = "src/main.rs"
+
+[dependencies]
+winapi = { version = "0.3", features = ["winuser", "winnt", "wincon", "processthreadsapi", "consoleapi", "libloaderapi", "errhandlingapi", "synchapi", "winbase", "shellapi"] }
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+lto = true
+strip = true
