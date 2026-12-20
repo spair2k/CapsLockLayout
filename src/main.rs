@@ -17,6 +17,7 @@ use winapi::um::shellapi::{
     Shell_NotifyIconW,
 };
 use winapi::um::winuser::*;
+use winapi::um::synchapi::Sleep;
 
 const APP_NAME: &[u16] = &[
     b'C' as u16, b'a' as u16, b'p' as u16, b's' as u16, b'L' as u16,
@@ -35,6 +36,10 @@ const TRAY_ICON_ID: UINT = 1;
 const WM_TRAYICON: UINT = WM_USER + 1;
 const IDM_EXIT: usize = 1000;
 const APP_ICON_ID: usize = 1;
+// Hook schedules layout switching by posting this to our own window; doing the
+// actual switching in the message loop lets us use heavier calls (Win+Space
+// injection) without ever blocking inside the hook callback.
+const WM_APP_TOGGLE: UINT = WM_APP + 1;
 
 // Keyboard layouts: English (US) and Russian
 const LAYOUT_EN_ID: u16 = 0x0409;
@@ -66,12 +71,22 @@ fn log(msg: &str) {
     }
 }
 
+/// Language ID of an HKL: the low word IS the language identifier.
 fn layout_lang_id(hkl: HKL) -> u16 {
     hkl as usize as u16
 }
 
 fn is_russian(hkl: HKL) -> bool {
     layout_lang_id(hkl) == LAYOUT_RU_ID
+}
+
+fn get_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 64) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize])
 }
 
 fn current_layout_of_window(hwnd: HWND) -> HKL {
@@ -84,10 +99,40 @@ fn current_layout_of_window(hwnd: HWND) -> HKL {
     }
 }
 
-/// Switches the layout of the foreground window's input thread.
-///
-/// Must be cheap and non-blocking: it is called from the keyboard hook, where
-/// `AttachThreadInput` can deadlock the whole input queue.
+/// Shell/desktop windows refuse to honor WM_INPUTLANGCHANGEREQUEST (verified by
+/// probing the desktop and Explorer). For those the only working switch is the
+/// system-wide Win+Space cycle (with these two layouts it is an exact toggle).
+fn is_shell_window(fg: HWND, focus: HWND) -> bool {
+    const SHELL_CLASSES: [&str; 9] = [
+        "Progman",       // desktop (Program Manager)
+        "WorkerW",       // desktop icons host / wallpaper window
+        "SysListView32", // desktop "FolderView" list
+        "CabinetWClass", // Explorer windows
+        "ExploreWClass", // older Explorer
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Shell_UIHostWindow",
+        "CoreOverlay",
+    ];
+    let fg_class = get_class_name(fg);
+    let focus_class = if focus != fg { get_class_name(focus) } else { fg_class.clone() };
+    SHELL_CLASSES.iter().any(|c| *c == fg_class || *c == focus_class)
+}
+
+/// Emits the system Win+Space key combination (switches the global input
+/// language like the language bar / keyboard shortcut does).
+fn press_win_space() {
+    unsafe {
+        // VK_LWIN=0x5B, VK_SPACE=0x20, SCAN SPACE=0x39, KEYEVENTF_KEYUP=0x0002
+        keybd_event(0x5Bu8, 0u8, 0u32, 0usize);
+        keybd_event(0x20u8, 0x39u8, 0u32, 0usize);
+        keybd_event(0x20u8, 0x39u8, 0x0002u32, 0usize);
+        keybd_event(0x5Bu8, 0u8, 0x0002u32, 0usize);
+    }
+}
+
+/// Switches the layout for the foreground window. Runs in our message loop,
+/// never inside the keyboard hook, so Win+Space injection is safe here.
 fn toggle_layout() {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -95,7 +140,21 @@ fn toggle_layout() {
             return;
         }
 
-        let current = current_layout_of_window(hwnd);
+        let mut gti: GUITHREADINFO = mem::zeroed();
+        gti.cbSize = mem::size_of::<GUITHREADINFO>() as UINT;
+        let gok = GetGUIThreadInfo(0, &mut gti);
+        let focus = if gok != 0 && !gti.hwndFocus.is_null() {
+            gti.hwndFocus
+        } else {
+            hwnd
+        };
+
+        let tid = GetWindowThreadProcessId(focus, null_mut());
+        let current = if tid != 0 {
+            GetKeyboardLayout(tid)
+        } else {
+            null_mut()
+        };
         let target = if current.is_null() || is_russian(current) {
             LAYOUT_EN.load(Ordering::SeqCst)
         } else {
@@ -106,7 +165,20 @@ fn toggle_layout() {
             return;
         }
 
-        PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, target as LPARAM);
+        if is_shell_window(hwnd, focus) {
+            // Win+Space cycles the system input language. With the two layouts
+            // installed it lands on the opposite one; re-check and press again
+            // in case more layouts were added.
+            for _ in 0..3 {
+                press_win_space();
+                Sleep(160);
+                if tid != 0 && (GetKeyboardLayout(tid) as usize as u16) == (target as usize as u16) {
+                    break;
+                }
+            }
+        } else {
+            PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, target as LPARAM);
+        }
     }
 }
 
@@ -203,6 +275,11 @@ extern "system" fn window_proc(
                 }
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
+        },
+        WM_APP_TOGGLE => {
+            // Real work happens here (message loop), never in the hook.
+            toggle_layout();
+            0
         },
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
@@ -371,7 +448,12 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPA
                 }
                 // Auto-repeat must not flip the layout back and forth.
                 if CAPS_STATE.swap(1, Ordering::SeqCst) != 1 {
-                    toggle_layout();
+                    // Schedule the switch in our own message loop: the hook
+                    // stays fast and non-blocking.
+                    let hw = H_MAIN_WINDOW.load(Ordering::SeqCst) as HWND;
+                    if !hw.is_null() {
+                        unsafe { PostMessageW(hw, WM_APP_TOGGLE, 0, 0) };
+                    }
                 }
                 return 1;
             }

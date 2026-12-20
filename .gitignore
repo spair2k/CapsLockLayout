@@ -16,3 +16,7 @@ Thumbs.db
 # Local session artifacts
 kb.md
 session.md
+
+# Agent temp & release packaging artifacts
+.gigacode/tmp/
+CapsLockLayout-*.zip

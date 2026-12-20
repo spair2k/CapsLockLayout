@@ -45,8 +45,11 @@ There is no console window. Startup and errors are written to
 - Low-level keyboard hook intercepts Caps Lock key (down and up), ignores auto-repeat
 - Caps Lock alone switches layout; Shift+Caps Lock is passed to the system for the
   regular caps-state toggle
-- `PostMessageW(WM_INPUTLANGCHANGEREQUEST)` to the foreground window switches layout;
+- `PostMessageW(WM_INPUTLANGCHANGEREQUEST)` to the focused window switches layout;
   the current layout is read back from the system at each press, so the state never desyncs
+- Explorer, the desktop and other shell windows ignore that message; for them the app
+  falls back to the system-wide **Win+Space** cycle (a small language flyout may flash).
+  The switch itself runs in the app's message loop, never inside the hook callback
 
 ## License
 
